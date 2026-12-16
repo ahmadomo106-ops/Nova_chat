@@ -1,0 +1,16 @@
+{
+  "expo": {
+    "name": "Instagram Giveaway Manager",
+    "slug": "instagram-giveaway-manager",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "android": {
+      "package": "com.giveawaymanager.app",
+      "versionCode": 1,
+      "adaptiveIcon": { "foregroundImage": "./assets/icon.png", "backgroundColor": "#09070f" }
+    },
+    "plugins": ["expo-secure-store", "expo-image-picker"]
+  }
+}

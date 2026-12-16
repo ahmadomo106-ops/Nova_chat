@@ -1,0 +1,42 @@
+name: Build Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths: ["app/**", ".github/workflows/build-apk.yml"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - name: Install dependencies
+        working-directory: app
+        run: |
+          npm install
+          npx expo install --fix
+      - name: Generate the Android project
+        working-directory: app
+        run: npx expo prebuild --platform android --no-install
+      - name: Build APK and AAB
+        working-directory: app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease bundleRelease --no-daemon
+      - name: Collect files
+        run: |
+          mkdir out
+          cp app/android/app/build/outputs/apk/release/app-release.apk out/InstagramGiveawayManager.apk
+          cp app/android/app/build/outputs/bundle/release/app-release.aab out/InstagramGiveawayManager.aab
+      - uses: actions/upload-artifact@v4
+        with: { name: android-build, path: out }
+      - name: Publish a release with a direct download link
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "build-${{ github.run_number }}" out/* --target "${{ github.sha }}" --title "Instagram Giveaway Manager - build ${{ github.run_number }}" --notes "Install InstagramGiveawayManager.apk on your Android phone."
