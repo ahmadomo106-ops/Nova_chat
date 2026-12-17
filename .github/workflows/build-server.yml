@@ -1,0 +1,30 @@
+name: Build server bundle for Neon Functions
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["server/neon/**", "server/src/**", ".github/workflows/build-server.yml"]
+permissions:
+  contents: write
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Bundle
+        run: |
+          cd server
+          npm install --no-save --no-package-lock pg@8 esbuild@0.25
+          npx esbuild neon/entry.mjs --bundle --platform=node --target=node24 --format=esm --external:pg-native \
+            --loader:.sql=text --loader:.html=text \
+            --banner:js="import{createRequire as ___cr}from'module';const require=___cr(import.meta.url);" \
+            --outfile=../out/server.mjs
+      - name: Publish to the server-dist branch
+        run: |
+          cd out
+          git init -q -b server-dist
+          git add server.mjs
+          git -c user.name=github-actions -c user.email=actions@users.noreply.github.com commit -qm "Server bundle from ${{ github.sha }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" server-dist

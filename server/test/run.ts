@@ -7,8 +7,8 @@ const sql = new SQL(DB);
 await sql.unsafe("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
 
 const S = "http://localhost:3999";
-const srv = Bun.spawn(["bun", new URL("../src/index.ts", import.meta.url).pathname], { stdout: "ignore", stderr: "ignore", env: {
-  ...process.env, PORT: "3999", DATABASE_URL: DB, SETUP_KEY: "test-setup-key-123", PUBLIC_URL: S }});
+const srv = Bun.spawn(process.env.SERVER_CMD ? process.env.SERVER_CMD.split(" ") : ["bun", new URL("../src/index.ts", import.meta.url).pathname], { stdout: "ignore", stderr: "inherit", env: {
+  ...process.env, PORT: "3999", ...(process.env.SERVER_CMD ? { LOCAL_PORT: "3999" } : {}), DATABASE_URL: DB, SETUP_KEY: "test-setup-key-123", PUBLIC_URL: S }});
 for (let i = 0; i < 50; i++) { try { await fetch(S + "/api/health"); break; } catch { await Bun.sleep(200); } }
 
 let token = "", passed = 0, failed = 0;
