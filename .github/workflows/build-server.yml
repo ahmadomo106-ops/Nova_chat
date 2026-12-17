@@ -23,8 +23,12 @@ jobs:
             --outfile=../out/server.mjs
       - name: Publish to the server-dist branch
         run: |
-          cd out
-          git init -q -b server-dist
+          url="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+          # History is kept: the deployed Neon function loads one pinned commit from this branch.
+          git clone -q --branch server-dist "$url" dist
+          cp out/server.mjs dist/
+          cd dist
           git add server.mjs
+          if git diff --cached --quiet; then echo "no change"; exit 0; fi
           git -c user.name=github-actions -c user.email=actions@users.noreply.github.com commit -qm "Server bundle from ${{ github.sha }}"
-          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" server-dist
+          git push origin server-dist
