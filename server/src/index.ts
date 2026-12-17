@@ -336,7 +336,7 @@ const server = Bun.serve({
         const user = r.open ? 0 : await requireUser(req);
         let body: any = {};
         if (req.method === "POST" || req.method === "PUT") body = (await req.json().catch(() => null)) ?? {};
-        const ip = (process.env.TRUST_PROXY === "1" && req.headers.get("x-forwarded-for")?.split(",").pop()?.trim()) || srv.requestIP(req)?.address || "?";
+        const ip = (process.env.TRUST_PROXY === "1" && (req.headers.get("cf-connecting-ip") || req.headers.get("x-forwarded-for")?.split(",")[0]?.trim())) || srv.requestIP(req)?.address || "?";
         const out = await r.h({ req, url, body, user, p: m.slice(1), ip });
         return out instanceof Response ? out : Response.json(out, { headers: cors });
       }
