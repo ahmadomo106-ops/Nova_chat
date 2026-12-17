@@ -1,6 +1,6 @@
 // Instagram Giveaway Manager — API server (Bun + PostgreSQL, no dependencies)
 import { SQL } from "bun";
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 
 const env = (k: string, def?: string) => {
   const v = process.env[k] ?? def;
@@ -9,18 +9,8 @@ const env = (k: string, def?: string) => {
 };
 const DATABASE_URL = env("DATABASE_URL");
 const SETUP_KEY = env("SETUP_KEY");
-const TOKEN_KEY = Buffer.from(env("TOKEN_KEY"), "hex");
-if (TOKEN_KEY.length !== 32) throw new Error("TOKEN_KEY must be 64 hex characters");
 if (SETUP_KEY.length < 12) throw new Error("SETUP_KEY must be at least 12 characters");
 const PUBLIC_URL = env("PUBLIC_URL", "http://localhost:3000").replace(/\/$/, "");
-const IG_APP_ID = env("IG_APP_ID", "");
-const IG_APP_SECRET = env("IG_APP_SECRET", "");
-const AUTH_URL = env("IG_AUTH_URL", "https://www.instagram.com/oauth/authorize");
-const API_BASE = env("IG_API_BASE", "https://api.instagram.com");
-const GRAPH = env("IG_GRAPH_BASE", "https://graph.instagram.com");
-const VERSION = env("IG_GRAPH_VERSION", "v26.0");
-const REDIRECT_URI = `${PUBLIC_URL}/oauth/callback`;
-
 const sql = new SQL(DATABASE_URL);
 await sql.unsafe(await Bun.file(new URL("./schema.sql", import.meta.url)).text());
 
@@ -31,19 +21,6 @@ const fail = (status: number, code: string, detail = ""): never => { throw new A
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const audit = (action: string, contestId: number | null, details = "", db: any = sql) =>
   db`INSERT INTO audit_log (action, contest_id, details) VALUES (${action}, ${contestId}, ${details})`;
-
-function encrypt(text: string) {
-  const iv = randomBytes(12);
-  const c = createCipheriv("aes-256-gcm", TOKEN_KEY, iv);
-  const data = Buffer.concat([c.update(text, "utf8"), c.final()]);
-  return Buffer.concat([iv, c.getAuthTag(), data]).toString("base64");
-}
-function decrypt(blob: string) {
-  const b = Buffer.from(blob, "base64");
-  const d = createDecipheriv("aes-256-gcm", TOKEN_KEY, b.subarray(0, 12));
-  d.setAuthTag(b.subarray(12, 28));
-  return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString("utf8");
-}
 
 // ---------- time ----------
 function zonedToUtc(date: string, time: string, tz: string): Date {
@@ -71,11 +48,11 @@ function statusOf(c: any, now = Date.now()) {
 
 // ---------- auth ----------
 const attempts = new Map<string, { n: number; reset: number }>();
-function rateLimit(key: string) {
+function rateLimit(key: string, max = 10) {
   const now = Date.now();
   let a = attempts.get(key);
   if (!a || a.reset < now) attempts.set(key, (a = { n: 0, reset: now + 15 * 60_000 }));
-  if (++a.n > 10) fail(429, "too_many_attempts");
+  if (++a.n > max) fail(429, "too_many_attempts");
 }
 async function newSession(userId: number) {
   const token = randomBytes(32).toString("base64url");
@@ -90,99 +67,32 @@ async function requireUser(req: Request): Promise<number> {
   return s.user_id;
 }
 
-// ---------- Instagram (official API only) ----------
-async function igFetch(url: string | URL, init?: RequestInit): Promise<any> {
-  let r: Response;
-  try { r = await fetch(url, { ...init, signal: AbortSignal.timeout(20_000) }); }
-  catch { return fail(502, "instagram_unreachable"); }
-  const j: any = await r.json().catch(() => ({}));
-  if (!r.ok || j.error) fail(502, "instagram_error", String(j.error?.message ?? j.error_message ?? r.status));
-  return j;
+// ---------- public registration ----------
+const newCode = () => Array.from({ length: 4 }, () => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[randomInt(32)]).join("");
+function cleanUsername(v: unknown) {
+  const u = String(v ?? "").trim().replace(/^@/, "").toLowerCase();
+  if (!/^[a-z0-9_.]{1,30}$/.test(u)) fail(400, "invalid_username");
+  return u;
 }
-async function igAccount(userId: number) {
-  const [a] = await sql`SELECT * FROM ig_accounts WHERE user_id = ${userId}`;
-  if (!a) fail(409, "instagram_not_connected");
-  let token = decrypt(a.token_enc);
-  const left = +new Date(a.expires_at) - Date.now();
-  if (left <= 0) fail(409, "instagram_token_expired");
-  if (left < 10 * 86400_000) {
-    try {
-      const j = await igFetch(`${GRAPH}/refresh_access_token?grant_type=ig_refresh_token&access_token=${encodeURIComponent(token)}`);
-      token = j.access_token;
-      await sql`UPDATE ig_accounts SET token_enc = ${encrypt(token)}, expires_at = ${new Date(Date.now() + j.expires_in * 1000)} WHERE user_id = ${userId}`;
-    } catch { /* the current token is still valid; retry on a later request */ }
-  }
-  return { token, username: String(a.username).toLowerCase() };
-}
-async function igPages(path: string, token: string, onPage: (items: any[]) => boolean | void) {
-  let next: string | undefined = `${GRAPH}/${VERSION}/${path}`;
-  for (let i = 0; next; i++) {
-    if (i >= 2000) fail(502, "instagram_error", "pagination limit reached; sync incomplete");
-    const u: URL = new URL(next);
-    if (u.origin !== new URL(GRAPH).origin) fail(502, "instagram_error", "unexpected pagination host");
-    u.searchParams.set("access_token", token);
-    const j = await igFetch(u);
-    if (onPage(j.data ?? []) === true) return;
-    next = j.paging?.next;
-  }
-}
-const shortcodeOf = (url: string) =>
-  url.match(/^https:\/\/(?:www\.)?instagram\.com\/(?:[\w.]+\/)?(?:reel|reels|p|tv)\/([\w-]+)/)?.[1];
-
-async function findMediaId(link: string, token: string) {
-  const code = shortcodeOf(link);
-  let id: string | null = null;
-  await igPages("me/media?fields=id,permalink&limit=100", token, (items) => {
-    const m = items.find((x) => x.permalink && shortcodeOf(x.permalink) === code);
-    if (m) { id = m.id; return true; }
-  });
-  if (!id) fail(404, "reel_not_found");
-  return id!;
-}
-function countMentions(text: string, self: string) {
-  const found = new Set<string>();
-  for (const m of text.matchAll(/(?<![\w.@])@([A-Za-z0-9_](?:[A-Za-z0-9_.]{0,28}[A-Za-z0-9_])?)/g)) found.add(m[1].toLowerCase());
-  found.delete(self);
-  return found.size;
-}
-
-async function syncContest(userId: number, c: any) {
-  if (c.cancelled_at) fail(409, "contest_cancelled");
-  if (statusOf(c) === "scheduled") fail(409, "contest_not_started");
-  if (!c.reel_url) fail(409, "no_reel_link");
-  const acc = await igAccount(userId);
-  const mediaId = c.media_id ?? (await findMediaId(c.reel_url, acc.token));
-  const startedAt = new Date();
-  const comments: any[] = [];
-  await igPages(`${mediaId}/comments?fields=id,text,timestamp,username,from&limit=50`, acc.token, (items) => { comments.push(...items); });
-  comments.sort((a, b) => +new Date(a.timestamp) - +new Date(b.timestamp));
+async function addParticipant(where: { id?: number; slug?: string; user?: number }, raw: unknown, source: "link" | "manual", ip = "") {
+  const username = cleanUsername(raw);
   return sql.begin(async (tx) => {
-    const [fresh] = await tx`SELECT * FROM contests WHERE id = ${c.id} FOR UPDATE`;
-    const [{ count }] = await tx`SELECT count(*)::int AS count FROM draws WHERE contest_id = ${c.id}`;
-    if (count > 0) fail(409, "already_drawn");
-    if (fresh.cancelled_at) fail(409, "contest_cancelled");
-    let outside = 0, unreadable = 0;
-    for (const cm of comments) {
-      const username = String(cm.username ?? cm.from?.username ?? "").toLowerCase();
-      if (!username || !cm.id || !cm.timestamp) { unreadable++; continue; }
-      if (username === acc.username) continue;
-      const at = new Date(cm.timestamp);
-      if (at < new Date(fresh.starts_at) || at > new Date(fresh.ends_at)) { outside++; continue; }
-      const text = String(cm.text ?? "");
-      const ok = countMentions(text, username) >= fresh.mentions_required;
-      const status = !ok ? "excluded" : fresh.req_follow || fresh.req_like ? "pending" : "eligible";
-      const key = fresh.allow_multiple_entries ? `c:${cm.id}` : `u:${username}`;
-      // A later valid comment may replace an earlier automatic rejection; manual decisions are never overwritten.
-      await tx`INSERT INTO participants (contest_id, username, entry_key, comment_id, comment_text, commented_at, source, status, reason)
-        VALUES (${c.id}, ${username}, ${key}, ${cm.id}, ${text}, ${at}, 'instagram', ${status}, ${ok ? "" : "auto:mentions"})
-        ON CONFLICT (contest_id, entry_key) DO UPDATE
-          SET comment_id = excluded.comment_id, comment_text = excluded.comment_text, commented_at = excluded.commented_at,
-              status = excluded.status, reason = excluded.reason
-          WHERE participants.reason = 'auto:mentions' AND excluded.status <> 'excluded'`;
-    }
-    await tx`UPDATE contests SET media_id = ${mediaId}, last_sync_at = ${startedAt} WHERE id = ${c.id}`;
-    await audit("sync", c.id, `comments=${comments.length} outside_window=${outside} unreadable=${unreadable}`, tx);
-    return { fetched: comments.length, outside, unreadable };
+    const [c] = source === "link"
+      ? await tx`SELECT * FROM contests WHERE slug = ${where.slug!} FOR UPDATE`
+      : await tx`SELECT * FROM contests WHERE id = ${where.id!} AND user_id = ${where.user!} FOR UPDATE`;
+    if (!c) fail(404, "not_found");
+    const st = statusOf(c);
+    if (st !== "active") fail(409, st === "ended" ? "contest_ended" : st === "cancelled" ? "contest_cancelled" : "contest_not_started");
+    // Generous on purpose: mobile carriers put many people behind one IP address.
+    if (source === "link") rateLimit(`join:${c.id}:${ip}`, 40);
+    const code = newCode();
+    const rows = await tx`INSERT INTO participants (contest_id, username, entry_key, code, source, status)
+      VALUES (${c.id}, ${username}, ${username}, ${code}, ${source}, 'eligible')
+      ON CONFLICT DO NOTHING RETURNING id`;
+    // An existing code is never shown again, otherwise anyone could look up someone else's code.
+    if (!rows.length) fail(409, "duplicate_participant");
+    if (source === "manual") await audit("participant_added", c.id, username, tx);
+    return { ok: true, username, code };
   });
 }
 
@@ -190,12 +100,8 @@ async function syncContest(userId: number, c: any) {
 function parseContest(b: any) {
   const prize_name = String(b.prize_name ?? "").trim();
   if (!prize_name || prize_name.length > 200) fail(400, "invalid_prize_name");
-  const reel_url = String(b.reel_url ?? "").trim();
-  if (reel_url && !shortcodeOf(reel_url)) fail(400, "invalid_reel_url");
   const winners_count = Number(b.winners_count);
   if (!Number.isInteger(winners_count) || winners_count < 1 || winners_count > 100) fail(400, "invalid_winners_count");
-  const mentions_required = Number(b.mentions_required ?? 0);
-  if (!Number.isInteger(mentions_required) || mentions_required < 0 || mentions_required > 20) fail(400, "invalid_mentions");
   const timezone = String(b.timezone ?? "");
   const starts_at = zonedToUtc(String(b.start_date), String(b.start_time), timezone);
   const ends_at = zonedToUtc(String(b.end_date), String(b.end_time), timezone);
@@ -207,10 +113,10 @@ function parseContest(b: any) {
     if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(prize_image) || prize_image.length > 7_000_000) fail(400, "invalid_image");
   }
   return {
-    prize_name, reel_url, winners_count, mentions_required, timezone, starts_at, ends_at, prize_image,
+    prize_name, winners_count, timezone, starts_at, ends_at, prize_image,
     description: String(b.description ?? "").slice(0, 5000),
-    req_follow: !!b.req_follow, req_like: !!b.req_like, req_comment: b.req_comment !== false,
-    allow_multiple_entries: !!b.allow_multiple_entries, allow_repeat_winner: !!b.allow_repeat_winner,
+    req_follow: !!b.req_follow, req_like: !!b.req_like,
+    allow_repeat_winner: !!b.allow_repeat_winner,
   };
 }
 async function ownContest(userId: number, id: number, db: any = sql, lock = false) {
@@ -224,11 +130,15 @@ const asJson = (v: any) => (typeof v === "string" ? JSON.parse(v) : v);
 async function contestView(c: any) {
   const [n] = await sql`SELECT count(*)::int AS total,
       count(*) FILTER (WHERE status='eligible')::int AS eligible,
-      count(*) FILTER (WHERE status='pending')::int AS pending,
       count(*) FILTER (WHERE status='excluded')::int AS excluded
     FROM participants WHERE contest_id = ${c.id}`;
   const draws = await sql`SELECT round, winners, reason, drawn_at, hash FROM draws WHERE contest_id = ${c.id} ORDER BY round DESC`;
-  return { ...c, user_id: undefined, status: statusOf(c), counts: n, draws: draws.map((d: any) => ({ ...d, winners: asJson(d.winners) })), server_now: new Date() };
+  const winners = draws.length ? await sql`SELECT w.username,
+      (SELECT code FROM participants p WHERE p.contest_id = ${c.id} AND p.username = w.username LIMIT 1) AS code,
+      EXISTS (SELECT 1 FROM winner_confirmations k WHERE k.contest_id = ${c.id} AND k.username = w.username) AS confirmed
+    FROM (SELECT DISTINCT jsonb_array_elements_text(winners) AS username FROM draws
+          WHERE contest_id = ${c.id} AND round = ${draws[0].round}) w ORDER BY 1` : [];
+  return { ...c, winners, link: `${PUBLIC_URL}/j/${c.slug}`, user_id: undefined, status: statusOf(c), counts: n, draws: draws.map((d: any) => ({ ...d, winners: asJson(d.winners) })), server_now: new Date() };
 }
 
 async function runDraw(userId: number, id: number, b: any) {
@@ -237,35 +147,45 @@ async function runDraw(userId: number, id: number, b: any) {
     const st = statusOf(c);
     if (st === "cancelled") fail(409, "contest_cancelled");
     if (st !== "ended") fail(409, "contest_not_ended");
-    if (c.reel_url && (!c.last_sync_at || new Date(c.last_sync_at) < new Date(c.ends_at))) fail(409, "sync_required");
     const prev = await tx`SELECT round, winners, hash FROM draws WHERE contest_id = ${id} ORDER BY round DESC`;
     const round = prev.length + 1;
     if (Number(b.expected_round) !== round) fail(409, "stale_round");
     const reason = String(b.reason ?? "").trim();
-    if (round > 1 && reason.length < 3) fail(400, "reason_required");
-    const [{ count: pending }] = await tx`SELECT count(*)::int AS count FROM participants WHERE contest_id = ${id} AND status = 'pending'`;
-    if (pending > 0) fail(409, "pending_review");
-    const past = new Set<string>(prev.flatMap((d: any) => asJson(d.winners)));
+    const replace = round > 1 ? String(b.replace ?? "") : "";
+    let kept: string[] = [];
+    let need = c.winners_count;
+    if (round > 1) {
+      if (reason.length < 3) fail(400, "reason_required");
+      const current: string[] = asJson(prev[0].winners);
+      if (!current.includes(replace)) fail(400, "invalid_winner");
+      const [k] = await tx`SELECT 1 FROM winner_confirmations WHERE contest_id = ${id} AND username = ${replace}`;
+      if (k) fail(409, "winner_confirmed");
+      kept = current.filter((u) => u !== replace);
+      need = c.winners_count - kept.length;
+      // The replaced person is out for good, with the reason on record.
+      await tx`UPDATE participants SET status = 'excluded', reason = ${reason} WHERE contest_id = ${id} AND username = ${replace}`;
+    }
     const rows = await tx`SELECT username FROM participants WHERE contest_id = ${id} AND status = 'eligible' ORDER BY id`;
     let pool: string[] = rows.map((r: any) => r.username);
-    if (round > 1 && b.exclude_previous !== false) pool = pool.filter((u) => !past.has(u));
+    if (!c.allow_repeat_winner) pool = pool.filter((u) => !kept.includes(u));
     if (!pool.length) fail(409, "no_eligible_participants");
-    if (!c.allow_repeat_winner && new Set(pool).size < c.winners_count) fail(409, "not_enough_participants");
+    if (!c.allow_repeat_winner && pool.length < need) fail(409, "not_enough_participants");
     const snapshot = [...pool];
-    const winners: string[] = [];
+    const fresh: string[] = [];
     let left = [...pool];
-    while (winners.length < c.winners_count) {
+    while (fresh.length < need) {
       const w = left[randomInt(left.length)]; // CSPRNG, unbiased
-      winners.push(w);
+      fresh.push(w);
       if (!c.allow_repeat_winner) left = left.filter((u) => u !== w);
     }
+    const winners = [...kept, ...fresh];
     const drawn_at = new Date();
     const prev_hash = prev[0]?.hash ?? "genesis";
     const hash = sha(JSON.stringify([id, round, winners, snapshot, reason, drawn_at.toISOString(), prev_hash]));
     await tx`INSERT INTO draws (contest_id, round, winners, pool, reason, drawn_at, prev_hash, hash)
       VALUES (${id}, ${round}, ${winners}::jsonb, ${snapshot}::jsonb, ${reason}, ${drawn_at}, ${prev_hash}, ${hash})`;
-    await audit(round === 1 ? "draw" : "redraw", id, reason, tx);
-    return { round, winners, drawn_at, hash, wheel: [...new Set(snapshot)] };
+    await audit(round === 1 ? "draw" : "redraw", id, replace ? `${replace}: ${reason}` : "", tx);
+    return { round, winners: fresh, drawn_at, hash, wheel: snapshot };
   });
 }
 
@@ -330,7 +250,7 @@ on("GET", /^\/api\/audit$/, async () => sql`SELECT action, contest_id, details, 
 
 on("POST", /^\/api\/contests$/, async ({ body, user }) => {
   const c = parseContest(body);
-  const [row] = await sql`INSERT INTO contests ${sql({ ...c, user_id: user })} RETURNING *`;
+  const [row] = await sql`INSERT INTO contests ${sql({ ...c, user_id: user, slug: randomBytes(9).toString("base64url") })} RETURNING *`;
   await audit("contest_created", row.id);
   return contestView(row);
 });
@@ -340,7 +260,7 @@ on("PUT", /^\/api\/contests\/(\d+)$/, async ({ body, user, p }) => {
   if (statusOf(old) !== "scheduled") fail(409, "contest_locked");
   const c: any = parseContest(body);
   if (!c.prize_image) c.prize_image = old.prize_image;
-  const [row] = await sql`UPDATE contests SET ${sql({ ...c, media_id: null })} WHERE id = ${old.id} RETURNING *`;
+  const [row] = await sql`UPDATE contests SET ${sql(c)} WHERE id = ${old.id} RETURNING *`;
   await audit("contest_updated", old.id);
   return contestView(row);
 });
@@ -356,27 +276,11 @@ on("POST", /^\/api\/contests\/(\d+)\/cancel$/, async ({ user, p }) => {
   });
   return contestView(row);
 });
-on("POST", /^\/api\/contests\/(\d+)\/sync$/, async ({ user, p }) => syncContest(user, await ownContest(user, +p[0])));
 on("GET", /^\/api\/contests\/(\d+)\/participants$/, async ({ user, p }) => {
   await ownContest(user, +p[0]);
-  return sql`SELECT id, username, comment_text, commented_at, source, status, reason FROM participants WHERE contest_id = ${+p[0]} ORDER BY commented_at, id`;
+  return sql`SELECT id, username, code, registered_at, source, status, reason FROM participants WHERE contest_id = ${+p[0]} ORDER BY id`;
 });
-on("POST", /^\/api\/contests\/(\d+)\/participants$/, async ({ body, user, p }) => {
-  const username = String(body.username ?? "").trim().replace(/^@/, "").toLowerCase();
-  if (!/^[a-z0-9_.]{1,30}$/.test(username)) fail(400, "invalid_username");
-  return sql.begin(async (tx) => {
-    const c = await ownContest(user, +p[0], tx, true);
-    const st = statusOf(c);
-    if (st !== "active") fail(409, st === "ended" ? "contest_ended" : st === "cancelled" ? "contest_cancelled" : "contest_not_started");
-    const key = c.allow_multiple_entries ? `m:${randomBytes(8).toString("hex")}` : `u:${username}`;
-    const rows = await tx`INSERT INTO participants (contest_id, username, entry_key, commented_at, source, status)
-      VALUES (${c.id}, ${username}, ${key}, now(), 'manual', ${c.req_follow || c.req_like ? "pending" : "eligible"})
-      ON CONFLICT DO NOTHING RETURNING id`;
-    if (!rows.length) fail(409, "duplicate_participant");
-    await audit("participant_added", c.id, username, tx);
-    return { ok: true };
-  });
-});
+on("POST", /^\/api\/contests\/(\d+)\/participants$/, async ({ body, user, p }) => addParticipant({ id: +p[0], user }, body.username, "manual"));
 on("POST", /^\/api\/contests\/(\d+)\/review$/, async ({ body, user, p }) => {
   const status = String(body.status);
   const reason = String(body.reason ?? "").trim();
@@ -387,60 +291,36 @@ on("POST", /^\/api\/contests\/(\d+)\/review$/, async ({ body, user, p }) => {
     if (c.cancelled_at) fail(409, "contest_cancelled");
     const [{ count }] = await tx`SELECT count(*)::int AS count FROM draws WHERE contest_id = ${c.id}`;
     if (count > 0 && status === "eligible") fail(409, "already_drawn");
-    let rows;
-    if (body.all_pending === true && status === "eligible") {
-      rows = await tx`UPDATE participants SET status = 'eligible', reason = '' WHERE contest_id = ${c.id} AND status = 'pending' RETURNING username`;
-    } else {
-      rows = await tx`UPDATE participants SET status = ${status}, reason = ${status === "excluded" ? reason : ""} WHERE contest_id = ${c.id} AND id = ${Number(body.id)} RETURNING username`;
-      if (!rows.length) fail(404, "not_found");
-    }
+    const rows = await tx`UPDATE participants SET status = ${status}, reason = ${status === "excluded" ? reason : ""} WHERE contest_id = ${c.id} AND id = ${Number(body.id)} RETURNING username`;
+    if (!rows.length) fail(404, "not_found");
     await audit(`participant_${status}`, c.id, `${rows.map((r: any) => r.username).join(",")} ${reason}`, tx);
     return { updated: rows.length };
   });
 });
 on("POST", /^\/api\/contests\/(\d+)\/draw$/, async ({ body, user, p }) => runDraw(user, +p[0], body));
 
-on("GET", /^\/api\/instagram$/, async ({ user }) => {
-  const [a] = await sql`SELECT username, expires_at FROM ig_accounts WHERE user_id = ${user}`;
-  return { configured: !!(IG_APP_ID && IG_APP_SECRET), redirect_uri: REDIRECT_URI, account: a ?? null };
+on("POST", /^\/api\/contests\/(\d+)\/confirm$/, async ({ body, user, p }) => {
+  return sql.begin(async (tx) => {
+    const c = await ownContest(user, +p[0], tx, true);
+    const [d] = await tx`SELECT winners FROM draws WHERE contest_id = ${c.id} ORDER BY round DESC LIMIT 1`;
+    const username = String(body.username ?? "");
+    if (!d || !asJson(d.winners).includes(username)) fail(400, "invalid_winner");
+    await tx`INSERT INTO winner_confirmations (contest_id, username) VALUES (${c.id}, ${username}) ON CONFLICT DO NOTHING`;
+    await audit("winner_confirmed", c.id, username, tx);
+    return { ok: true };
+  });
 });
-on("POST", /^\/api\/instagram\/connect$/, async ({ user }) => {
-  if (!IG_APP_ID || !IG_APP_SECRET) fail(409, "meta_keys_missing");
-  const state = randomBytes(24).toString("base64url");
-  await sql`INSERT INTO oauth_states VALUES (${state}, ${user}, now() + interval '10 minutes')`;
-  const u = new URL(AUTH_URL);
-  u.search = new URLSearchParams({ client_id: IG_APP_ID, redirect_uri: REDIRECT_URI, response_type: "code",
-    scope: "instagram_business_basic,instagram_business_manage_comments", state }).toString();
-  return { url: u.toString() };
-});
-on("DELETE", /^\/api\/instagram$/, async ({ user }) => {
-  await sql`DELETE FROM ig_accounts WHERE user_id = ${user}`;
-  await audit("instagram_disconnected", null);
-  return { ok: true };
-});
-on("GET", /^\/oauth\/callback$/, async ({ url }) => {
-  const page = (msg: string, status = 200) => new Response(
-    `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><body style="background:#09070f;color:#f5c542;font:20px sans-serif;text-align:center;padding:20vh 24px">${msg}</body>`,
-    { status, headers: { "content-type": "text/html; charset=utf-8" } });
-  const [s] = await sql`DELETE FROM oauth_states WHERE state = ${url.searchParams.get("state") ?? ""} AND expires_at > now() RETURNING user_id`;
-  const code = url.searchParams.get("code");
-  if (!s || !code) return page("Connection failed or link expired. Return to the app and try again.", 400);
-  try {
-    const short = await igFetch(`${API_BASE}/oauth/access_token`, { method: "POST", body: new URLSearchParams({
-      client_id: IG_APP_ID, client_secret: IG_APP_SECRET, grant_type: "authorization_code", redirect_uri: REDIRECT_URI, code }) });
-    const shortToken = short.access_token ?? short.data?.[0]?.access_token;
-    const long = await igFetch(`${GRAPH}/access_token?${new URLSearchParams({ grant_type: "ig_exchange_token", client_secret: IG_APP_SECRET, access_token: shortToken })}`);
-    const me = await igFetch(`${GRAPH}/${VERSION}/me?${new URLSearchParams({ fields: "user_id,username", access_token: long.access_token })}`);
-    const exp = new Date(Date.now() + long.expires_in * 1000);
-    await sql`INSERT INTO ig_accounts VALUES (${s.user_id}, ${String(me.user_id)}, ${me.username}, ${encrypt(long.access_token)}, ${exp})
-      ON CONFLICT (user_id) DO UPDATE SET ig_user_id = excluded.ig_user_id, username = excluded.username, token_enc = excluded.token_enc, expires_at = excluded.expires_at`;
-    await audit("instagram_connected", null, me.username);
-    return page("✓ Instagram connected. You can return to the app.");
-  } catch (e) {
-    console.error("oauth callback:", e instanceof ApiError ? `${e.code} ${e.detail}` : e);
-    return page("Instagram refused the connection. Check the app settings in Meta and try again.", 502);
-  }
+
+const joinPage = await Bun.file(new URL("./join.html", import.meta.url)).text();
+on("GET", /^\/j\/([\w-]+)$/, async () => new Response(joinPage, { headers: {
+  "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY", "referrer-policy": "no-referrer" } }), true);
+on("GET", /^\/api\/public\/([\w-]+)$/, async ({ p }) => {
+  const [c] = await sql`SELECT * FROM contests WHERE slug = ${p[0]}`;
+  if (!c) fail(404, "not_found");
+  return { prize_name: c.prize_name, prize_image: c.prize_image, description: c.description, winners_count: c.winners_count,
+    req_follow: c.req_follow, req_like: c.req_like, starts_at: c.starts_at, ends_at: c.ends_at, status: statusOf(c), server_now: new Date() };
 }, true);
+on("POST", /^\/api\/public\/([\w-]+)\/join$/, async ({ body, p, ip }) => addParticipant({ slug: p[0] }, body.username, "link", ip), true);
 
 const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization,content-type", "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS" };
 const server = Bun.serve({

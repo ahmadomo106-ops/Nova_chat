@@ -7,7 +7,7 @@ export const themes = {
   light: { bg: "#f6f2fc", card: "#ffffff", border: "#e2d6f3", text: "#1c1027", muted: "#74638a", purple: "#7428e8", gold: "#a77900", danger: "#c92a3b" },
 };
 export type Theme = typeof themes.dark;
-export type Route = { name: string; id?: number };
+export type Route = { name: string; id?: number; replace?: string };
 type Ctx = {
   c: Theme; t: (k: string) => string; rtl: boolean; lang: Lang; dark: boolean;
   setLang: (l: Lang) => void; setDark: (d: boolean) => void;

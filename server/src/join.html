@@ -1,0 +1,124 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Giveaway</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#09070f;color:#f6f1ff;font-family:system-ui,sans-serif;text-align:center}
+main{max-width:440px;margin:auto;padding:22px 18px 50px;display:flex;flex-direction:column;gap:16px}
+nav{display:flex;gap:8px;justify-content:center}
+nav button{background:none;color:#a797bd;border:1px solid #322344;border-radius:12px;padding:8px 12px;font-size:13px}
+nav button.on{color:#f5c542;border-color:#f5c542}
+.card{background:#17111f;border:1px solid #322344;border-radius:18px;padding:16px;display:flex;flex-direction:column;gap:10px}
+h1{font-size:25px;margin:0}
+img{width:100%;max-height:320px;object-fit:cover;border-radius:18px}
+.muted{color:#a797bd;font-size:13px}
+.desc{white-space:pre-wrap}
+.clock{display:flex;gap:8px}
+.clock div{flex:1;background:#09070f;border:1px solid #322344;border-radius:14px;padding:10px 0}
+.clock b{display:block;color:#f5c542;font-size:26px}
+.clock span{font-size:10px;color:#a797bd}
+input{width:100%;background:#09070f;color:#f6f1ff;border:1px solid #322344;border-radius:14px;padding:14px;font-size:17px;text-align:center;direction:ltr}
+.go{background:#f5c542;color:#1b1300;border:0;border-radius:14px;padding:15px;font-size:17px;font-weight:700}
+.go:disabled{opacity:.5}
+.code{font-size:48px;letter-spacing:10px;font-weight:800;color:#f5c542;direction:ltr}
+.err{color:#ff7a88}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <nav id="langs"></nav>
+  <div id="crown" style="font-size:46px;color:#f5c542">♛</div>
+  <img id="img" hidden alt="">
+  <h1 id="prize"></h1>
+  <div id="desc" class="desc" hidden></div>
+  <div class="card" id="rules" hidden></div>
+  <div class="card" id="timer" hidden><div class="muted" id="timerLabel"></div><div class="clock" id="clock"></div></div>
+  <div class="card" id="form" hidden>
+    <label id="userLabel"></label>
+    <input id="user" placeholder="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="31">
+    <button class="go" id="go"></button>
+  </div>
+  <div class="card" id="done" hidden>
+    <b id="doneTitle"></b><div dir="ltr" id="doneUser"></div>
+    <div class="muted" id="codeLabel"></div><div class="code" id="code"></div>
+    <div id="keep"></div>
+  </div>
+  <div class="err" id="msg"></div>
+</main>
+<script>
+const T = {
+ ar:{name:"العربية",dir:"rtl",user:"اكتب اسم حسابك في Instagram",go:"سجلني بالسحب",starts:"تبدأ بعد",ends:"تنتهي بعد",u:["يوم","ساعة","دقيقة","ثانية"],winners:"عدد الفائزين",follow:"لازم تكون متابع حسابنا",like:"لازم تعمل لايك للفيديو",done:"أنت بالسحب ✅",code:"كود التأكيد تبعك",keep:"صوّر الشاشة واحفظ الكود. إذا ربحت، ستحتاج إرساله لنا من حسابك نفسه. لن يظهر الكود مرة ثانية.",
+   e:{contest_ended:"انتهى التسجيل",contest_not_started:"التسجيل لم يبدأ بعد",contest_cancelled:"المسابقة ملغاة",duplicate_participant:"هذا الحساب مسجل من قبل",invalid_username:"اسم الحساب غير صحيح (أحرف إنجليزية وأرقام و _ و .)",too_many_attempts:"محاولات كثيرة، جرب بعد ربع ساعة",not_found:"المسابقة غير موجودة",other:"صار خطأ، جرب مرة ثانية"}},
+ kmr:{name:"Kurdî",dir:"ltr",user:"Navê hesabê xwe yê Instagramê binivîse",go:"Min tevlî pişkê bike",starts:"Dest pê dike di",ends:"Diqede di",u:["Roj","Saet","Deqîqe","Çirke"],winners:"Hejmara serketiyan",follow:"Divê tu hesabê me bişopînî",like:"Divê tu vîdyoyê biecibînî",done:"Tu di pişkê de yî ✅",code:"Koda te ya piştrastkirinê",keep:"Wêneyê ekranê bigire û kodê biparêze. Heke tu bi ser kevî, divê tu wê ji hesabê xwe ji me re bişînî. Kod careke din nayê nîşandan.",
+   e:{contest_ended:"Qeydkirin qediya",contest_not_started:"Qeydkirin hê dest pê nekiriye",contest_cancelled:"Pêşbirk betal e",duplicate_participant:"Ev hesab jixwe qeydkirî ye",invalid_username:"Navê hesabê ne rast e (tîpên îngilîzî, hejmar, _ û .)",too_many_attempts:"Pir hewldan, piştî 15 deqîqeyan biceribîne",not_found:"Pêşbirk nehat dîtin",other:"Çewtiyek çêbû, dîsa biceribîne"}},
+ en:{name:"English",dir:"ltr",user:"Enter your Instagram username",go:"Enter the draw",starts:"Starts in",ends:"Ends in",u:["Days","Hours","Min","Sec"],winners:"Number of winners",follow:"You must follow our account",like:"You must like the video",done:"You're in the draw ✅",code:"Your confirmation code",keep:"Take a screenshot and keep the code. If you win, you'll need to send it to us from your own account. It won't be shown again.",
+   e:{contest_ended:"Registration has closed",contest_not_started:"Registration hasn't opened yet",contest_cancelled:"This giveaway was cancelled",duplicate_participant:"This account is already registered",invalid_username:"Invalid username (letters, numbers, _ and .)",too_many_attempts:"Too many attempts, try again in 15 minutes",not_found:"Giveaway not found",other:"Something went wrong, try again"}}
+};
+const $ = (id) => document.getElementById(id);
+const api = "/api/public/" + location.pathname.split("/").pop();
+let lang = "ar", c = null, offset = 0, err = "", reloading = false;
+try { lang = localStorage.getItem("lang") || (/^ku/.test(navigator.language) ? "kmr" : /^en/.test(navigator.language) ? "en" : "ar"); } catch {}
+if (!T[lang]) lang = "ar";
+function render() {
+  const t = T[lang];
+  document.documentElement.lang = lang; document.documentElement.dir = t.dir;
+  $("langs").replaceChildren(...Object.keys(T).map(k => {
+    const b = document.createElement("button"); b.textContent = T[k].name; b.className = k === lang ? "on" : "";
+    b.onclick = () => { lang = k; try { localStorage.setItem("lang", k); } catch {} render(); }; return b;
+  }));
+  $("userLabel").textContent = t.user; $("go").textContent = t.go;
+  $("doneTitle").textContent = t.done; $("codeLabel").textContent = t.code; $("keep").textContent = t.keep;
+  const done = !$("code").textContent ? false : true;
+  $("msg").textContent = err ? (t.e[err] || t.e.other) : "";
+  if (!c) return;
+  $("prize").textContent = "🎁 " + c.prize_name;
+  if (c.prize_image) { $("img").src = c.prize_image; $("img").hidden = false; }
+  $("desc").textContent = c.description; $("desc").hidden = !c.description;
+  const rules = [t.winners + ": " + c.winners_count];
+  if (c.req_follow) rules.push("• " + t.follow);
+  if (c.req_like) rules.push("• " + t.like);
+  $("rules").replaceChildren(...rules.map(x => { const d = document.createElement("div"); d.textContent = x; return d; }));
+  $("rules").hidden = false;
+  const live = c.status === "active" || c.status === "scheduled";
+  $("timer").hidden = !live || done;
+  $("form").hidden = c.status !== "active" || done;
+  $("done").hidden = !done;
+  if (!live && !done) $("msg").textContent = t.e["contest_" + c.status];
+  tick();
+}
+function tick() {
+  if (!c || !["active","scheduled"].includes(c.status)) return;
+  const s = Math.max(0, Math.floor((Date.parse(c.status === "active" ? c.ends_at : c.starts_at) - Date.now() - offset) / 1000));
+  $("timerLabel").textContent = T[lang][c.status === "active" ? "ends" : "starts"];
+  const v = [Math.floor(s / 86400), Math.floor(s / 3600) % 24, Math.floor(s / 60) % 60, s % 60];
+  $("clock").replaceChildren(...v.map((n, i) => { const d = document.createElement("div"), b = document.createElement("b"), l = document.createElement("span");
+    b.textContent = String(n).padStart(2, "0"); l.textContent = T[lang].u[i]; d.append(b, l); return d; }));
+  if (s === 0 && !reloading) { reloading = true; setTimeout(load, 1500); }
+}
+async function load() {
+  try {
+    const r = await fetch(api), j = await r.json();
+    if (!r.ok) throw j.error;
+    c = j; offset = Date.parse(j.server_now) - Date.now();
+  } catch (e) { err = typeof e === "string" ? e : "other"; }
+  reloading = false; render();
+}
+$("go").onclick = async () => {
+  $("go").disabled = true; err = "";
+  try {
+    const r = await fetch(api + "/join", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: $("user").value }) });
+    const j = await r.json();
+    if (!r.ok) throw j.error;
+    $("doneUser").textContent = "@" + j.username; $("code").textContent = j.code;
+  } catch (e) { err = typeof e === "string" ? e : "other"; }
+  $("go").disabled = false; render();
+  if (err === "contest_ended" || err === "contest_cancelled") load();
+};
+render(); load(); setInterval(tick, 1000);
+</script>
+</body>
+</html>

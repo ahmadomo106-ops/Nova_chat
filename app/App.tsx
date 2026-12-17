@@ -59,7 +59,7 @@ export default function App() {
   const screen = {
     auth: <AuthScreen />, home: <HomeScreen />, winners: <WinnersScreen />, settings: <SettingsScreen />,
     form: <FormScreen id={route.id} />, contest: <ContestScreen id={route.id!} />,
-    participants: <ParticipantsScreen id={route.id!} />, draw: <DrawScreen id={route.id!} />,
+    participants: <ParticipantsScreen id={route.id!} />, draw: <DrawScreen id={route.id!} replace={route.replace} />,
   }[route.name];
   const showTabs = TABS.some((x) => x.name === route.name);
   const top = Platform.OS === "android" ? (StatusBar.currentHeight ?? 24) : 0;

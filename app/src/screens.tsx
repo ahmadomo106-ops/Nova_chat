@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Image, Pressable, View } from "react-native";
+import { Image, Pressable, View } from "react-native";
 import * as ImagePicker from "expo-image-picker";
-import * as WebBrowser from "expo-web-browser";
+import * as Clipboard from "expo-clipboard";
 import { api } from "./api";
 import { LANGS } from "./i18n";
 import { Confirm, DateTimeField, DT, ZoneField } from "./picker";
@@ -120,8 +120,8 @@ export function FormScreen({ id }: { id?: number }) {
   const tomorrow = () => new Date(Date.now() + 86400000).toISOString().slice(0, 10);
   const [start, setStart] = useState<DT>({ date: tomorrow(), time: "18:00" });
   const [end, setEnd] = useState<DT>({ date: new Date(Date.now() + 8 * 86400000).toISOString().slice(0, 10), time: "21:00" });
-  const [f, setF] = useState<any>({ reel_url: "", prize_name: "", description: "", winners_count: "1", mentions_required: "1",
-    req_follow: true, req_like: true, req_comment: true, allow_multiple_entries: false, allow_repeat_winner: false,
+  const [f, setF] = useState<any>({ prize_name: "", description: "", winners_count: "1",
+    req_follow: true, req_like: true, allow_repeat_winner: false,
     timezone: "Asia/Damascus", prize_image: null });
   const [ready, setReady] = useState(!id);
   const [busy, setBusy] = useState(false);
@@ -135,7 +135,7 @@ export function FormScreen({ id }: { id?: number }) {
         return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour === "24" ? "00" : p.hour}:${p.minute}` };
       };
       setStart(split(x.starts_at)); setEnd(split(x.ends_at));
-      setF({ ...x, winners_count: String(x.winners_count), mentions_required: String(x.mentions_required) });
+      setF({ ...x, winners_count: String(x.winners_count) });
       setReady(true);
     }, toast);
   }, [id, toast]);
@@ -157,7 +157,6 @@ export function FormScreen({ id }: { id?: number }) {
     <>
       <Header title={t(id ? "edit" : "new_contest")} />
       <Field label={t("prize_name")} value={f.prize_name} onChangeText={set("prize_name")} autoCapitalize="sentences" testID="prize_name" />
-      <Field label={t("reel_url")} ltr value={f.reel_url} onChangeText={set("reel_url")} placeholder="https://www.instagram.com/reel/..." keyboardType="url" testID="reel_url" />
       {f.prize_image ? <Image source={{ uri: f.prize_image }} style={{ width: "100%", height: 180, borderRadius: 18 }} resizeMode="cover" /> : null}
       <Btn kind="ghost" title={t("prize_image")} onPress={pick} />
       <Field label={t("description")} value={f.description} onChangeText={set("description")} multiline autoCapitalize="sentences" />
@@ -166,10 +165,7 @@ export function FormScreen({ id }: { id?: number }) {
         <Txt bold color={c.gold}>{t("conditions")}</Txt>
         <Toggle label={t("c_follow")} badge={t("manual_check")} value={f.req_follow} onChange={set("req_follow")} />
         <Toggle label={t("c_like")} badge={t("manual_check")} value={f.req_like} onChange={set("req_like")} />
-        <Toggle label={t("c_comment")} badge={t("auto_check")} value={true} onChange={() => {}} />
-        <Field label={`${t("c_mentions")} · ${t("auto_check")}`} value={f.mentions_required} onChangeText={set("mentions_required")} keyboardType="number-pad" />
         <Txt size={12} color={c.muted}>{t("meta_note")}</Txt>
-        <Toggle label={t("multiple_entries")} value={f.allow_multiple_entries} onChange={set("allow_multiple_entries")} />
         <Toggle label={t("repeat_winner")} value={f.allow_repeat_winner} onChange={set("allow_repeat_winner")} />
       </Card>
       <DateTimeField label={t("start")} value={start} onChange={setStart} />
@@ -207,14 +203,11 @@ function Countdown({ target, offset, label, onZero }: { target: string; offset: 
 export function ContestScreen({ id }: { id: number }) {
   const { t, c, go, toast } = useApp();
   const [x, reload] = useLoad<any>(`/api/contests/${id}`);
-  const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState(false);
   const offset = React.useMemo(() => (x ? +new Date(x.server_now) - Date.now() : 0), [x]);
   if (!x) return <Header title="…" />;
-  const act = async (path: string, ok?: string) => {
-    setBusy(true);
-    try { await api.call(`/api/contests/${id}/${path}`, {}); if (ok) toast({ code: ok }); await reload(); } catch (e) { toast(e); }
-    setBusy(false);
+  const act = async (path: string) => {
+    try { await api.call(`/api/contests/${id}/${path}`, {}); await reload(); } catch (e) { toast(e); }
   };
   const drawn = x.draws.length > 0;
   return (
@@ -233,20 +226,52 @@ export function ContestScreen({ id }: { id: number }) {
         <Txt size={13} color={c.muted}>{`${t("winners_count")}: ${x.winners_count}`}</Txt>
         {x.req_follow && <Txt size={13}>{`• ${t("c_follow")} (${t("manual_check")})`}</Txt>}
         {x.req_like && <Txt size={13}>{`• ${t("c_like")} (${t("manual_check")})`}</Txt>}
-        <Txt size={13}>{`• ${t("c_comment")} (${t("auto_check")})`}</Txt>
-        {x.mentions_required > 0 && <Txt size={13}>{`• ${t("c_mentions")}: ${x.mentions_required} (${t("auto_check")})`}</Txt>}
       </Card>
       <Card onPress={() => go({ name: "participants", id })}>
         <Txt bold>{`👥  ${t("participants")}: ${x.counts.total}`}</Txt>
-        <Txt size={13} color={c.muted}>{`${t("eligible")}: ${x.counts.eligible}  ·  ${t("pending")}: ${x.counts.pending}  ·  ${t("excluded")}: ${x.counts.excluded}`}</Txt>
+        <Txt size={13} color={c.muted}>{`${t("eligible")}: ${x.counts.eligible}  ·  ${t("excluded")}: ${x.counts.excluded}`}</Txt>
       </Card>
-      {!drawn && x.reel_url && ["active", "ended"].includes(x.status) && <Btn title={t("sync")} busy={busy} onPress={() => act("sync", "synced")} />}
-      {x.status === "ended" && <Btn kind="gold" title={t(drawn ? "redraw" : "draw")} onPress={() => go({ name: "draw", id })} testID="open-draw" />}
+      {["scheduled", "active"].includes(x.status) && (
+        <Card>
+          <Txt size={13} color={c.muted}>{t("join_link")}</Txt>
+          <Txt size={12}>{ltr(x.link)}</Txt>
+          <Btn title={t("copy_link")} testID="copy-link" onPress={async () => { await Clipboard.setStringAsync(x.link); toast({ code: "link_copied" }); }} />
+        </Card>
+      )}
+      {x.status === "ended" && !drawn && <Btn kind="gold" title={t("draw")} onPress={() => go({ name: "draw", id })} testID="open-draw" />}
+      {drawn && <Winners x={x} reload={reload} />}
       {x.status === "scheduled" && <Btn kind="ghost" title={t("edit")} onPress={() => go({ name: "form", id })} />}
       {!drawn && x.status !== "cancelled" && <Btn kind="danger" title={t("cancel_contest")} onPress={() => setAsk(true)} />}
       {drawn && <Txt bold color={c.gold}>{t("history")}</Txt>}
       {x.draws.map((dr: any) => <DrawCard key={dr.round} d={dr} />)}
       <Confirm visible={ask} message={t("cancel_confirm")} onNo={() => setAsk(false)} onYes={() => { setAsk(false); act("cancel"); }} />
+    </>
+  );
+}
+
+function Winners({ x, reload }: { x: any; reload: () => Promise<void> }) {
+  const { t, c, go, toast } = useApp();
+  const [ask, setAsk] = useState<string | null>(null);
+  const confirm = async (username: string) => {
+    try { await api.call(`/api/contests/${x.id}/confirm`, { username }); await reload(); } catch (e) { toast(e); }
+  };
+  return (
+    <>
+      <Txt size={13} color={c.muted}>{t("winner_hint")}</Txt>
+      {x.winners.map((w: any) => (
+        <Card key={w.username} style={{ borderColor: c.gold }}>
+          <Txt center bold size={20} color={c.gold}>{ltr("@" + w.username)}</Txt>
+          <Txt center size={12} color={c.muted}>{t("code")}</Txt>
+          <Txt center bold size={32} style={{ letterSpacing: 6, writingDirection: "ltr" }}>{w.code}</Txt>
+          {w.confirmed ? <Txt center bold color="#1ca36a">{t("confirmed")}</Txt> : (
+            <>
+              <Btn kind="gold" title={t("confirm_win")} onPress={() => setAsk(w.username)} testID={"confirm-" + w.username} />
+              <Btn kind="ghost" title={t("replace_winner")} onPress={() => go({ name: "draw", id: x.id, replace: w.username })} testID={"replace-" + w.username} />
+            </>
+          )}
+        </Card>
+      ))}
+      <Confirm visible={!!ask} message={t("confirm_win_ask")} onNo={() => setAsk(null)} onYes={() => { const u = ask!; setAsk(null); confirm(u); }} />
     </>
   );
 }
@@ -272,7 +297,6 @@ export function ParticipantsScreen({ id }: { id: number }) {
   const [name, setName] = useState("");
   const [excluding, setExcluding] = useState<number | null>(null);
   const [reason, setReason] = useState("");
-  const [ask, setAsk] = useState(false);
   const [limit, setLimit] = useState(100);
   const send = async (path: string, body: any) => {
     try { await api.call(`/api/contests/${id}/${path}`, body); setName(""); setExcluding(null); setReason(""); await reload(); } catch (e) { toast(e); }
@@ -285,19 +309,18 @@ export function ParticipantsScreen({ id }: { id: number }) {
       <Btn title={t("add_manual")} disabled={!name.trim()} onPress={() => send("participants", { username: name })} />
       <Field placeholder={t("search")} value={q} onChangeText={setQ} />
       <View style={{ flexDirection: d.row, flexWrap: "wrap", gap: 8 }}>
-        {["all", "pending", "eligible", "excluded"].map((k) => (
+        {["all", "eligible", "excluded"].map((k) => (
           <Pressable key={k} onPress={() => setFilter(k)} style={{ paddingVertical: 7, paddingHorizontal: 12, borderRadius: 99, borderWidth: 1, borderColor: k === filter ? c.gold : c.border }}>
             <Txt size={12} color={k === filter ? c.gold : c.muted}>{t(k)}</Txt>
           </Pressable>
         ))}
       </View>
-      {list?.some((p) => p.status === "pending") && <Btn kind="gold" title={t("approve_all")} onPress={() => setAsk(true)} testID="approve-all" />}
       {rows.slice(0, limit).map((p) => (
         <Card key={p.id}>
           <Txt bold>{ltr("@" + p.username)}</Txt>
-          {p.comment_text ? <Txt size={13} color={c.muted}>{"\u2068" + p.comment_text + "\u2069"}</Txt> : null}
-          <Txt size={12} color={p.status === "excluded" ? c.danger : p.status === "pending" ? c.gold : "#1ca36a"}>
-            {t(p.status) + (p.reason ? " — " + (p.reason.startsWith("auto:") ? t(p.reason) : p.reason) : "")}
+          <Txt size={12} color={c.muted}>{`${t("code")}: ${ltr(p.code)}  ·  ${fmtDate(p.registered_at)}`}</Txt>
+          <Txt size={12} color={p.status === "excluded" ? c.danger : "#1ca36a"}>
+            {t(p.status) + (p.reason ? " — " + p.reason : "")}
           </Txt>
           {excluding === p.id ? (
             <>
@@ -313,25 +336,23 @@ export function ParticipantsScreen({ id }: { id: number }) {
         </Card>
       ))}
       {rows.length > limit && <Btn kind="ghost" title={`＋ ${rows.length - limit}`} onPress={() => setLimit(limit + 200)} />}
-      <Confirm visible={ask} message={t("approve_all_confirm")} onNo={() => setAsk(false)} onYes={() => { setAsk(false); send("review", { status: "eligible", all_pending: true }); }} />
     </>
   );
 }
 
-export function DrawScreen({ id }: { id: number }) {
+export function DrawScreen({ id, replace }: { id: number; replace?: string }) {
   const { t, c, toast } = useApp();
   const [x, reload] = useLoad<any>(`/api/contests/${id}`);
   const [res, setRes] = useState<any>(null);
   const [revealed, setRevealed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState("");
-  const [excludePrev, setExcludePrev] = useState(true);
   if (!x) return <Header title="…" />;
-  const redraw = x.draws.length > 0;
+  const redraw = !!replace;
   const run = async () => {
     setBusy(true);
     try {
-      setRes(await api.call(`/api/contests/${id}/draw`, { expected_round: x.draws.length + 1, reason, exclude_previous: excludePrev }));
+      setRes(await api.call(`/api/contests/${id}/draw`, { expected_round: x.draws.length + 1, reason, replace }));
     } catch (e) { toast(e); reload(); }
     setBusy(false);
   };
@@ -341,8 +362,8 @@ export function DrawScreen({ id }: { id: number }) {
       <Wheel names={res?.wheel ?? []} winner={res?.winners[0] ?? null} onDone={() => setRevealed(true)} />
       {!res && redraw && (
         <>
-          <Field label={t("redraw_reason")} value={reason} onChangeText={setReason} />
-          <Toggle label={t("exclude_previous")} value={excludePrev} onChange={setExcludePrev} />
+          <Txt center color={c.muted}>{t("replace_hint") + " " + ltr("@" + replace)}</Txt>
+          <Field label={t("redraw_reason")} value={reason} onChangeText={setReason} testID="reason" />
         </>
       )}
       {!res && <Btn kind="gold" title={t(redraw ? "redraw" : "draw")} busy={busy} onPress={run} testID="run-draw" />}
@@ -372,32 +393,11 @@ export function WinnersScreen() {
 
 export function SettingsScreen() {
   const { t, c, lang, setLang, dark, setDark, toast, reset } = useApp();
-  const [ig, reloadIg] = useLoad<any>("/api/instagram");
   const [log, setLog] = useState<any[] | null>(null);
   const [pw, setPw] = useState({ current: "", next: "" });
-  useEffect(() => {
-    const s = AppState.addEventListener("change", (st) => { if (st === "active") reloadIg(); });
-    return () => s.remove();
-  }, [reloadIg]);
-  const connect = async () => {
-    try {
-      const r = await api.call("/api/instagram/connect", {});
-      await WebBrowser.openBrowserAsync(r.url);
-      reloadIg();
-    } catch (e) { toast(e); }
-  };
   return (
     <>
       <Txt size={24} bold>{t("settings")}</Txt>
-      <Card>
-        <Txt bold color={c.gold}>{t("instagram")}</Txt>
-        <Txt>{ig?.account ? "✓ " + ltr("@" + ig.account.username) : t("ig_none")}</Txt>
-        <Txt size={12} color={c.muted}>{t("ig_perms")}</Txt>
-        {ig?.account
-          ? <Btn kind="danger" title={t("ig_disconnect")} onPress={async () => { try { await api.call("/api/instagram", undefined, "DELETE"); reloadIg(); } catch (e) { toast(e); } }} />
-          : <Btn title={t("ig_connect")} onPress={connect} />}
-        <Btn kind="ghost" title={t("ig_refresh")} onPress={reloadIg} />
-      </Card>
       <Card>
         <Txt bold color={c.gold}>{t("language")}</Txt>
         {LANGS.map((l) => <Btn key={l.id} testID={"lang-" + l.id} kind={l.id === lang ? "purple" : "ghost"} title={l.name} onPress={() => setLang(l.id)} />)}
